@@ -11,13 +11,15 @@ inline int ptt_type_index(PTTType t) {
 
 inline void apply_config_json(cJSON* p, TNCConfig& c) {
     cJSON* it;
-    auto num = [&](const char* k, int& dst, int lo, int hi) {
+    auto num = [&](const char* k, int& dst, int lo, int hi) -> bool {
         if ((it = cJSON_GetObjectItemCaseSensitive(p, k)) && cJSON_IsNumber(it)) {
             int v = it->valueint;
             if (v < lo) v = lo;
             if (v > hi) v = hi;
             dst = v;
+            return true;
         }
+        return false;
     };
     auto fnum = [&](const char* k, float& dst, float lo, float hi) {
         if ((it = cJSON_GetObjectItemCaseSensitive(p, k)) && cJSON_IsNumber(it)) {
@@ -27,8 +29,12 @@ inline void apply_config_json(cJSON* p, TNCConfig& c) {
             dst = v;
         }
     };
-    auto boolean = [&](const char* k, bool& dst) {
-        if ((it = cJSON_GetObjectItemCaseSensitive(p, k)) && cJSON_IsBool(it)) dst = cJSON_IsTrue(it);
+    auto boolean = [&](const char* k, bool& dst) -> bool {
+        if ((it = cJSON_GetObjectItemCaseSensitive(p, k)) && cJSON_IsBool(it)) {
+            dst = cJSON_IsTrue(it);
+            return true;
+        }
+        return false;
     };
     auto str = [&](const char* k, std::string& dst) {
         if ((it = cJSON_GetObjectItemCaseSensitive(p, k)) && cJSON_IsString(it)) dst = it->valuestring;
@@ -38,10 +44,22 @@ inline void apply_config_json(cJSON* p, TNCConfig& c) {
     }
     num("modem_type", c.modem_type, 0, 2);
     num("mfsk_mode", c.mfsk_mode, 0, 3);
-    num("robust_mode", c.robust_mode, 0, ROBUST_MODE_COUNT - 1);
+    bool explicit_size = false;
+    if (num("robust_mode", c.robust_mode, 0, ROBUST_MODE_COUNT - 1)) {
+        RobustMode rm = (RobustMode)c.robust_mode;
+        if (RobustParams::is_short(rm) || RobustParams::is_micro(rm)) explicit_size = true;
+    }
     str("modulation", c.modulation);
     str("code_rate", c.code_rate);
-    num("frame_size", c.frame_size, 0, 3);
+    bool short_frame = false;
+    if (boolean("short_frame", short_frame)) {
+        c.frame_size = short_frame ? 0 : 1;
+        explicit_size = true;
+    }
+    if (num("frame_size", c.frame_size, 0, 3)) explicit_size = true;
+    if (!boolean("frame_size_auto", c.frame_size_auto) && explicit_size) c.frame_size_auto = false;
+    boolean("auto_long", c.auto_long);
+    boolean("probe_reply", c.probe_reply);
     boolean("postamble", c.postamble);
     boolean("csma_enabled", c.csma_enabled);
     boolean("csma_sync_only", c.csma_sync_only);
@@ -67,7 +85,7 @@ inline void apply_config_json(cJSON* p, TNCConfig& c) {
     str("audio_output_device", c.audio_output_device);
     int ptt = ptt_type_index(c.ptt_type);
     num("ptt_type", ptt, 0, (int)PTT_TYPE_OPTIONS.size() - 1);
-    c.ptt_type = static_cast<PTTType>(ptt);
+    c.ptt_type = static_cast<PTTType>(ptt_type_available(ptt));
     str("rigctl_host", c.rigctl_host);
     num("hamlib_model", c.hamlib_model, 0, 100000);
     str("hamlib_device", c.hamlib_device);
@@ -100,6 +118,9 @@ inline cJSON* config_to_json(const TNCConfig& c) {
     cJSON_AddStringToObject(j, "modulation", c.modulation.c_str());
     cJSON_AddStringToObject(j, "code_rate", c.code_rate.c_str());
     cJSON_AddNumberToObject(j, "frame_size", c.frame_size);
+    cJSON_AddBoolToObject(j, "frame_size_auto", c.frame_size_auto);
+    cJSON_AddBoolToObject(j, "auto_long", c.auto_long);
+    cJSON_AddBoolToObject(j, "probe_reply", c.probe_reply);
     cJSON_AddBoolToObject(j, "postamble", c.postamble);
     cJSON_AddNumberToObject(j, "center_freq", c.center_freq);
     cJSON_AddBoolToObject(j, "csma_enabled", c.csma_enabled);
@@ -171,6 +192,16 @@ inline cJSON* control_status_json(KISSTNC& tnc) {
     cJSON_AddNumberToObject(j, "client_count", tnc.get_client_count());
     cJSON_AddBoolToObject(j, "rigctl_connected", tnc.is_rigctl_connected());
     cJSON_AddBoolToObject(j, "audio_connected", tnc.is_audio_healthy());
+    {
+        auto ns = tnc.net_audio_status();
+        cJSON_AddBoolToObject(j, "net_audio", ns.configured);
+        cJSON_AddStringToObject(j, "net_audio_peer", ns.peer.c_str());
+        cJSON_AddStringToObject(j, "last_probe", tnc.last_probe().c_str());
+        cJSON_AddBoolToObject(j, "net_audio_connected", ns.connected);
+        cJSON_AddBoolToObject(j, "net_audio_stalled", ns.stalled);
+        cJSON_AddNumberToObject(j, "net_audio_rx_frames", (double)ns.rx_frames);
+        cJSON_AddNumberToObject(j, "net_audio_tx_frames", (double)ns.tx_frames);
+    }
     cJSON_AddNumberToObject(j, "population", tnc.channel_population());
     cJSON_AddNumberToObject(j, "occupancy_pct", tnc.channel_occupancy());
     return j;

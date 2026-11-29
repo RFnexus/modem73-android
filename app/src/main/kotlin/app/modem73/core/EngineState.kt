@@ -66,7 +66,9 @@ data class EngineStatus(
     val rigMeters: List<Float?> = emptyList(),
     val alcTuning: Boolean = false,
     val swrWarn: Float = 0f,
-    val txDrive: Float = 1f
+    val txDrive: Float = 1f,
+    val configSeq: Int = 0,
+    val lastProbe: String = ""
 ) {
     companion object {
         private fun floats(a: JSONArray?): List<Float> {
@@ -148,7 +150,9 @@ data class EngineStatus(
                 rigMeters = optFloats(j.optJSONArray("rig_meters")),
                 alcTuning = j.optBoolean("alc_tuning", false),
                 swrWarn = j.optDouble("swr_warn", 0.0).toFloat(),
-                txDrive = j.optDouble("tx_drive", 1.0).toFloat()
+                txDrive = j.optDouble("tx_drive", 1.0).toFloat(),
+                configSeq = j.optInt("config_seq", 0),
+                lastProbe = j.optString("last_probe", "")
             )
         }
     }

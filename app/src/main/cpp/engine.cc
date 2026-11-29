@@ -65,6 +65,58 @@ std::string json_dump(cJSON* j) {
     return out;
 }
 
+void clear_stats(TNCUIState& ui) {
+    ui.rx_frame_count = 0;
+    ui.tx_frame_count = 0;
+    ui.rx_error_count = 0;
+    ui.sync_count = 0;
+    ui.preamble_errors = 0;
+    ui.symbol_errors = 0;
+    ui.erased_symbols = 0;
+    ui.crc_errors = 0;
+    ui.total_tx_time = 0;
+    ui.stats_reset_requested = true;
+    ui.add_log("Stats cleared");
+}
+
+void sync_ui(TNCUIState& ui, const TNCConfig& c) {
+    ui.modem_type_index = c.modem_type;
+    ui.mfsk_mode_index = c.mfsk_mode;
+    ui.robust_mode_index = c.robust_mode;
+    for (size_t i = 0; i < MODULATION_OPTIONS.size(); i++)
+        if (MODULATION_OPTIONS[i] == c.modulation) ui.modulation_index = (int)i;
+    for (size_t i = 0; i < CODE_RATE_OPTIONS.size(); i++)
+        if (CODE_RATE_OPTIONS[i] == c.code_rate) ui.code_rate_index = (int)i;
+    ui.frame_size = c.frame_size;
+    ui.frame_size_auto = c.frame_size_auto;
+    ui.auto_long = c.auto_long;
+    ui.probe_reply = c.probe_reply;
+    ui.fragmentation_enabled = c.fragmentation_enabled;
+    ui.tx_blanking_enabled = c.tx_blanking_enabled;
+    ui.csma_enabled = c.csma_enabled;
+    ui.csma_sync_only = c.csma_sync_only;
+    ui.csma_ranked = c.csma_ranked;
+    ui.csma_quiet_ms = c.csma_quiet_ms;
+    ui.csma_cw = c.csma_cw;
+    ui.slot_time_ms = c.slot_time_ms;
+    ui.carrier_threshold_db = c.carrier_threshold_db;
+    ui.tx_drive = c.tx_drive;
+    ui.ptt_type_index = ptt_type_index(c.ptt_type);
+    ui.update_modem_info();
+}
+
+std::string mode_label(const TNCConfig& c) {
+    if (c.modem_type == 1) return MFSK_MODE_NAMES[c.mfsk_mode >= 0 && c.mfsk_mode < 4 ? c.mfsk_mode : 0];
+    if (c.modem_type == 2) {
+        int m = c.robust_mode >= 0 && c.robust_mode < ROBUST_MODE_COUNT ? c.robust_mode : 0;
+        bool automatic = c.frame_size_auto && !RobustParams::is_micro((RobustMode)m);
+        if (automatic) m = (int)RobustParams::with_framing((RobustMode)m, false);
+        return std::string(ROBUST_MODE_NAMES[m]) + (automatic ? " auto" : "");
+    }
+    return c.modulation + " " + c.code_rate + " " +
+           (c.frame_size_auto ? "auto" : ModemConfig::frame_size_name(c.frame_size));
+}
+
 }  // namespace
 
 struct Modem73Engine::Impl {
@@ -83,6 +135,7 @@ struct Modem73Engine::Impl {
     bool wf_have_floor = false;
     int64_t last_level_ms = 0;
     int64_t last_health_ms = 0;
+    std::mutex config_mutex;
 };
 
 Modem73Engine& Modem73Engine::instance() {
@@ -114,6 +167,7 @@ bool Modem73Engine::start(const std::string& config_json, const std::string& hom
 
     }
 
+    std::unique_lock<std::shared_mutex> impl_lock(impl_rw_);
     impl_ = std::make_unique<Impl>();
 
     impl_->config.perf_log = false;
@@ -135,49 +189,14 @@ bool Modem73Engine::start(const std::string& config_json, const std::string& hom
 
     TNCUIState& ui = impl_->ui;
     ui.callsign = impl_->config.callsign;
-    ui.modem_type_index = impl_->config.modem_type;
-    ui.mfsk_mode_index = impl_->config.mfsk_mode;
-    ui.robust_mode_index = impl_->config.robust_mode;
-    for (size_t i = 0; i < MODULATION_OPTIONS.size(); i++)
-        if (MODULATION_OPTIONS[i] == impl_->config.modulation) ui.modulation_index = (int)i;
-    for (size_t i = 0; i < CODE_RATE_OPTIONS.size(); i++)
-        if (CODE_RATE_OPTIONS[i] == impl_->config.code_rate) ui.code_rate_index = (int)i;
-    ui.frame_size = impl_->config.frame_size;
-
-    ui.fragmentation_enabled = impl_->config.fragmentation_enabled;
-
-    ui.tx_blanking_enabled = impl_->config.tx_blanking_enabled;
-
-    ui.csma_enabled = impl_->config.csma_enabled;
-
-    ui.csma_sync_only = impl_->config.csma_sync_only;
-
-    ui.csma_ranked = impl_->config.csma_ranked;
-
-    ui.csma_quiet_ms = impl_->config.csma_quiet_ms;
-
-    ui.csma_cw = impl_->config.csma_cw;
-
-    ui.slot_time_ms = impl_->config.slot_time_ms;
-
-    ui.carrier_threshold_db = impl_->config.carrier_threshold_db;
-
-    ui.tx_drive = impl_->config.tx_drive;
-
-    ui.ptt_type_index = ptt_type_index(impl_->config.ptt_type);
-
     ui.scope_active = true;
-
-
-
-    ui.update_modem_info();
-
-
-
+    sync_ui(ui, impl_->config);
 
     g_use_ui = true;
     g_verbose = true;
     g_running = true;
+    g_restart_requested = false;
+    config_seq_ = 0;
     g_fatal_error.clear();
 
     g_ui_state = &ui;
@@ -211,6 +230,7 @@ bool Modem73Engine::start(const std::string& config_json, const std::string& hom
     ui.perf_logger = &tnc.perf_log_;
 
     ui.on_send_data = [&tnc](const std::vector<uint8_t>& data) { tnc.queue_data(data); };
+    ui.on_send_probe = [&tnc]() -> bool { return tnc.queue_probe(); };
 
     ui.on_reconnect_audio = [&tnc]() -> bool { return tnc.reconnect_audio(); };
     ui.on_get_audio_level = [&tnc]() -> float { return tnc.get_audio_level(); };
@@ -231,24 +251,22 @@ bool Modem73Engine::start(const std::string& config_json, const std::string& hom
         };
         iface.get_config = [&tnc]() -> cJSON* { return control_config_json(tnc); };
         iface.set_config = [this, &tnc](cJSON* params) -> bool {
+            std::lock_guard<std::mutex> cl(impl_->config_mutex);
             TNCConfig nc = tnc.get_config();
             apply_config_json(params, nc);
             auto rejected = tnc.update_config(nc);
-            TNCConfig applied = tnc.get_config();
-            impl_->config = applied;
-            impl_->ui.callsign = applied.callsign;
-            impl_->ui.modem_type_index = applied.modem_type;
-            impl_->ui.mfsk_mode_index = applied.mfsk_mode;
-            impl_->ui.robust_mode_index = applied.robust_mode;
-            impl_->ui.frame_size = applied.frame_size;
-            impl_->ui.csma_enabled = applied.csma_enabled;
-            impl_->ui.csma_sync_only = applied.csma_sync_only;
-            impl_->ui.csma_ranked = applied.csma_ranked;
-            impl_->ui.tx_drive = applied.tx_drive;
-            impl_->ui.update_modem_info();
+            sync_ui(impl_->ui, tnc.get_config());
+            config_seq_++;
             return rejected.empty();
         };
         iface.send_beacon = [&tnc]() -> bool { return tnc.queue_beacon(); };
+        iface.send_probe = [&tnc]() -> bool { return tnc.queue_probe(); };
+        iface.reconnect_audio = [&tnc]() -> bool { return tnc.reconnect_audio(); };
+        iface.reset_stats = [this]() { clear_stats(impl_->ui); };
+        iface.restart = [this]() {
+            ui_log("Restart requested over control port");
+            if (restart_hook) restart_hook();
+        };
         iface.rigctl_command = [&tnc](const std::string& cmd) -> std::string { return tnc.rigctl_command(cmd); };
         iface.tx_data = [&tnc](const std::vector<uint8_t>& data, int oper_mode) -> bool {
             tnc.queue_data_ex(data, oper_mode);
@@ -300,8 +318,11 @@ void Modem73Engine::stop() {
     if (tnc_thread_.joinable()) tnc_thread_.join();
     if (impl_->ctrl) impl_->ctrl->stop();
     running_ = false;
-    g_ui_state = nullptr;
-    impl_.reset();
+    {
+        std::unique_lock<std::shared_mutex> impl_lock(impl_rw_);
+        g_ui_state = nullptr;
+        impl_.reset();
+    }
     {
         std::lock_guard<std::mutex> wl(wf_mutex_);
         wf_pending_.clear();
@@ -404,8 +425,10 @@ std::vector<float> Modem73Engine::take_waterfall(int& bins) {
 }
 
 std::string Modem73Engine::status_json() {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     cJSON* j = cJSON_CreateObject();
     cJSON_AddBoolToObject(j, "running", running_.load());
+    cJSON_AddNumberToObject(j, "config_seq", config_seq_.load());
     if (!impl_ || !impl_->tnc) {
         std::lock_guard<std::mutex> el(error_mutex_);
         cJSON_AddStringToObject(j, "error", error_.c_str());
@@ -485,11 +508,8 @@ std::string Modem73Engine::status_json() {
                          cfg.tx_delay_ms, ui.airtime_seconds, ui.mtu_bytes));
     cJSON_AddNumberToObject(j, "uptime_s", (double)((now_ms() - impl_->started_ms) / 1000));
     cJSON_AddNumberToObject(j, "modem_type", cfg.modem_type);
-    std::string mode_name;
-    if (cfg.modem_type == 1) mode_name = MFSK_MODE_NAMES[cfg.mfsk_mode < 4 ? cfg.mfsk_mode : 0];
-    else if (cfg.modem_type == 2) mode_name = ROBUST_MODE_NAMES[cfg.robust_mode >= 0 && cfg.robust_mode < ROBUST_MODE_COUNT ? cfg.robust_mode : 0];
-    else mode_name = cfg.modulation + " " + cfg.code_rate + " " + ModemConfig::frame_size_name(cfg.frame_size);
-    cJSON_AddStringToObject(j, "mode_name", mode_name.c_str());
+    cJSON_AddStringToObject(j, "mode_name", mode_label(cfg).c_str());
+    cJSON_AddStringToObject(j, "last_probe", tnc.last_probe().c_str());
     cJSON_AddStringToObject(j, "callsign", cfg.callsign.c_str());
     {
         cJSON* lv = cJSON_CreateArray();
@@ -528,6 +548,7 @@ std::string Modem73Engine::status_json() {
 }
 
 std::string Modem73Engine::snapshot_json() {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     cJSON* j = cJSON_CreateObject();
     if (!impl_) return json_dump(j);
     TNCUIState& ui = impl_->ui;
@@ -565,11 +586,13 @@ std::string Modem73Engine::snapshot_json() {
 }
 
 std::string Modem73Engine::config_json() {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     if (!impl_ || !impl_->tnc) return "{}";
-    return json_dump(control_config_json(*impl_->tnc));
+    return json_dump(config_to_json(impl_->tnc->get_config()));
 }
 
 bool Modem73Engine::set_config_json(const std::string& json, std::string& error) {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     if (!impl_ || !impl_->tnc) {
         error = "not running";
         return false;
@@ -580,28 +603,15 @@ bool Modem73Engine::set_config_json(const std::string& json, std::string& error)
         return false;
     }
     KISSTNC& tnc = *impl_->tnc;
-    TNCConfig nc = tnc.get_config();
-    apply_config_json(p, nc);
+    std::vector<std::string> rejected;
+    {
+        std::lock_guard<std::mutex> cl(impl_->config_mutex);
+        TNCConfig nc = tnc.get_config();
+        apply_config_json(p, nc);
+        rejected = tnc.update_config(nc);
+        sync_ui(impl_->ui, tnc.get_config());
+    }
     cJSON_Delete(p);
-    auto rejected = tnc.update_config(nc);
-    TNCConfig applied = tnc.get_config();
-    impl_->config = applied;
-    TNCUIState& ui = impl_->ui;
-    ui.callsign = applied.callsign;
-    ui.modem_type_index = applied.modem_type;
-    ui.mfsk_mode_index = applied.mfsk_mode;
-    ui.robust_mode_index = applied.robust_mode;
-    for (size_t i = 0; i < MODULATION_OPTIONS.size(); i++)
-        if (MODULATION_OPTIONS[i] == applied.modulation) ui.modulation_index = (int)i;
-    for (size_t i = 0; i < CODE_RATE_OPTIONS.size(); i++)
-        if (CODE_RATE_OPTIONS[i] == applied.code_rate) ui.code_rate_index = (int)i;
-    ui.frame_size = applied.frame_size;
-    ui.fragmentation_enabled = applied.fragmentation_enabled;
-    ui.csma_enabled = applied.csma_enabled;
-    ui.csma_sync_only = applied.csma_sync_only;
-    ui.csma_ranked = applied.csma_ranked;
-    ui.tx_drive = applied.tx_drive;
-    ui.update_modem_info();
     if (impl_->ctrl) impl_->ctrl->notify_config_changed();
     if (!rejected.empty()) {
         error.clear();
@@ -615,12 +625,22 @@ bool Modem73Engine::set_config_json(const std::string& json, std::string& error)
 }
 
 void Modem73Engine::queue_data(const std::vector<uint8_t>& data, int oper_mode) {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     if (!impl_ || !impl_->tnc) return;
     if (oper_mode >= 0) impl_->tnc->queue_data_ex(data, oper_mode);
     else impl_->tnc->queue_data(data);
 }
 
+bool Modem73Engine::send_probe() {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
+    if (!impl_ || !impl_->tnc || !running_.load()) return false;
+    bool ok = impl_->tnc->queue_probe();
+    impl_->ui.add_log(ok ? "Sent probe, the other station sees a suggested mode" : "(!) Probe not sent");
+    return ok;
+}
+
 void Modem73Engine::send_chat(const std::string& text) {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     if (!impl_ || !impl_->tnc) return;
     std::string call = impl_->tnc->get_config().callsign;
     std::string payload = "M73:" + call + ":" + text;
@@ -630,30 +650,35 @@ void Modem73Engine::send_chat(const std::string& text) {
 }
 
 std::string Modem73Engine::rigctl(const std::string& cmd) {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     if (!impl_ || !impl_->tnc) return "";
     return impl_->tnc->rigctl_command(cmd);
 }
 
 void Modem73Engine::rig_refresh() {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     if (!impl_) return;
     impl_->ui.rig_refresh_requested = true;
 }
 
 float Modem73Engine::alc_tune() {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     if (!impl_ || !impl_->tnc || !impl_->ui.on_alc_tune) return -1.0f;
     if (!running_.load() || impl_->ui.alc_tune_running.exchange(true)) return -1.0f;
     float r = impl_->ui.on_alc_tune();
-    if (r > 0 && impl_) impl_->ui.tx_drive = r;
-    if (impl_) impl_->ui.alc_tune_running = false;
+    if (r > 0) impl_->ui.tx_drive = r;
+    impl_->ui.alc_tune_running = false;
     return r;
 }
 
 void Modem73Engine::reset_stats() {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     if (!impl_) return;
-    impl_->ui.stats_reset_requested = true;
+    clear_stats(impl_->ui);
 }
 
 std::string Modem73Engine::debug_record(int seconds) {
+    std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     if (!impl_ || !impl_->tnc) return "";
     std::lock_guard<std::mutex> lock(rec_mutex_);
     const char* home = getenv("HOME");

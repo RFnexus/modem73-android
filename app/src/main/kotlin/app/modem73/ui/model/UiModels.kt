@@ -18,5 +18,6 @@ data class UtilsUiState(
     val randomSizes: List<Int>,
     val selectedRandomSize: Int,
     val maxPayloadBytes: Int,
-    val logLines: List<String>
+    val logLines: List<String>,
+    val lastProbe: String = ""
 )

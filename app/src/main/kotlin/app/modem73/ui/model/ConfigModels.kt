@@ -67,13 +67,20 @@ data class ConfigUiState(
     val txDelayMs: Int,
     val kissPort: Int,
     val controlPort: Int,
-    val presetName: String?
+    val presetName: String?,
+    val restartPending: Boolean = false,
+    val frameAuto: Boolean = false,
+    val autoLong: Boolean = false,
+    val probeReply: Boolean = false,
+    val lanMode: Boolean = false,
+    val hamlibPort: Int = 0
 )
 
 object ConfigOptions {
     val modulations = listOf("BPSK", "QPSK", "8PSK", "QAM16", "QAM64", "QAM256", "QAM1024", "QAM4096")
     val codeRates = listOf("1/2", "2/3", "3/4", "5/6", "1/4", "1/2x2", "1/4x2")
     val frameSizes = listOf("SHORT", "NORMAL", "LONG", "MICRO")
+    const val frameAuto = "AUTO"
     val mfskModes = listOf("MFSK-8", "MFSK-16", "MFSK-32", "MFSK-32R")
     val robustModes = listOf("RDM-1200", "RDM-800", "RDM-600", "RDM-300", "RDMN-300", "RDMN-150", "RDM-QB")
     val robustFrames = listOf("510 B", "170 B (short)", "30 B (micro)")

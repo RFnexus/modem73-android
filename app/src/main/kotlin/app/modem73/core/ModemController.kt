@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import kotlin.random.Random
 
 object ModemController {
@@ -27,6 +29,8 @@ object ModemController {
     private lateinit var store: ConfigStore
     private lateinit var appContext: Context
     private var initialized = false
+    private val configPush = Channel<Unit>(Channel.CONFLATED)
+    private var seenConfigSeq = 0
 
     private val _config = MutableStateFlow(TncConfig())
     val config: StateFlow<TncConfig> = _config.asStateFlow()
@@ -46,6 +50,16 @@ object ModemController {
     fun setMicDenied(denied: Boolean) {
         _micDenied.value = denied
     }
+
+    private val _restartPending = MutableStateFlow(false)
+    val restartPending: StateFlow<Boolean> = _restartPending.asStateFlow()
+    private var startedConfig: TncConfig? = null
+
+    private fun TncConfig.restartFields() = listOf(
+        pttType, voxToneFreq, voxLeadMs, voxTailMs, pttDelayMs, pttTailMs,
+        rigctlHost, rigctlPort, hamlibModel, hamlibDevice, hamlibBaud, hamlibPort,
+        audioInputDevice, audioOutputDevice, port, controlPort, lanMode
+    )
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
@@ -134,8 +148,19 @@ object ModemController {
         _config.value = store.load()
         _presets.value = store.loadPresets()
         NativeCore.pttHandler = { on -> serialPtt.setPtt(on) }
+        NativeCore.restartHandler = { runCatching { ModemService.restart(appContext) } }
+        scope.launch {
+            for (tick in configPush) {
+                if (!_running.value) continue
+                val err = NativeCore.setConfigJson(_config.value.toJson().toString())
+                if (err.isNotEmpty()) {
+                    Log.w(TAG, "setConfig rejected: $err")
+                    adoptEngineConfig()
+                }
+            }
+        }
         serialPtt.onAttached = { onUsbAttached() }
-        serialPtt.onDetached = { onUsbDetached() }
+        serialPtt.onDetached = { ours -> onUsbDetached(ours) }
         serialPtt.onPermission = { key, granted ->
             if (granted) {
                 val cfg = _config.value
@@ -184,9 +209,9 @@ object ModemController {
         ModemService.restart(appContext)
     }
 
-    fun onUsbDetached() {
+    fun onUsbDetached(ours: Boolean) {
         refreshSerialDevices()
-        if (_running.value && _config.value.pttType == 5) {
+        if (ours && _running.value && _config.value.pttType == 5) {
             Log.w(TAG, "USB detached, closing rig bridge")
             NativeCore.ptyClose()
         }
@@ -197,11 +222,26 @@ object ModemController {
         _serialDevices.value = serialPtt.listDevices()
     }
 
+    @Synchronized
+    private fun adoptEngineConfig() {
+        val j = runCatching { JSONObject(NativeCore.configJson()) }.getOrNull() ?: return
+        if (j.length() == 0) return
+        val prev = _config.value
+        val next = prev.mergeLive(j)
+        if (next == prev) return
+        _config.value = next
+        store.save(next)
+        Log.i(TAG, "config changed over the control port")
+    }
+
+    @Synchronized
     fun updateConfig(transform: (TncConfig) -> TncConfig) {
         val prev = _config.value
         val next = transform(prev)
+        if (next == prev) return
         _config.value = next
         store.save(next)
+        _restartPending.value = _running.value && startedConfig?.restartFields() != next.restartFields()
         if (_running.value) {
             val serialChanged = next.pttType != prev.pttType ||
                 next.comPort != prev.comPort ||
@@ -215,10 +255,7 @@ object ModemController {
                     serialPtt.close()
                 }
             }
-            scope.launch {
-                val err = NativeCore.setConfigJson(next.toJson().toString())
-                if (err.isNotEmpty()) Log.w(TAG, "setConfig rejected: $err")
-            }
+            configPush.trySend(Unit)
         }
     }
 
@@ -236,6 +273,9 @@ object ModemController {
             serialPtt.close()
             return false
         }
+        startedConfig = cfg
+        seenConfigSeq = 0
+        _restartPending.value = false
         _running.value = true
         _waterfall.value = emptyList()
         NativeCore.setRigPoll(rigPollWanted)
@@ -250,12 +290,18 @@ object ModemController {
         NativeCore.ptyClose()
         serialPtt.close()
         _running.value = false
+        _restartPending.value = false
         _status.value = EngineStatus()
     }
 
     fun sendChat(text: String) {
         if (!_running.value || text.isBlank()) return
         scope.launch { NativeCore.sendChat(text.trim()) }
+    }
+
+    fun sendProbe() {
+        if (!_running.value) return
+        scope.launch { NativeCore.sendProbe() }
     }
 
     fun sendRandom(bytes: Int) {
@@ -317,6 +363,10 @@ object ModemController {
                 }
                 val st = runCatching { EngineStatus.parse(NativeCore.statusJson()) }.getOrNull()
                 if (st != null) _status.value = st
+                if (st != null && st.running && st.configSeq != seenConfigSeq) {
+                    seenConfigSeq = st.configSeq
+                    adoptEngineConfig()
+                }
                 val wf = NativeCore.takeWaterfall()
                 val bins = 128
                 if (wf.size >= bins) {

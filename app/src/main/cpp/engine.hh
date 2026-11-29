@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -25,6 +26,7 @@ public:
     bool set_config_json(const std::string& json, std::string& error);
     void queue_data(const std::vector<uint8_t>& data, int oper_mode);
     void send_chat(const std::string& text);
+    bool send_probe();
 
     std::string rigctl(const std::string& cmd);
     void set_rig_poll(bool on) { rig_poll_ui_ = on; }
@@ -32,11 +34,12 @@ public:
     float alc_tune();
     std::vector<float> take_waterfall(int& bins);
     void reset_stats();
-    
+
     std::string audio_devices_json();
     std::string debug_record(int seconds);
 
     std::function<bool(bool)> ptt_hook;
+    std::function<void()> restart_hook;
     std::atomic<bool> rig_poll_ui_{false};
     int64_t last_ptt_ms_ = 0;
 
@@ -47,7 +50,9 @@ private:
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    std::shared_mutex impl_rw_;
     std::atomic<bool> running_{false};
+    std::atomic<uint32_t> config_seq_{0};
     std::mutex error_mutex_;
     std::string error_;
     std::thread tnc_thread_;

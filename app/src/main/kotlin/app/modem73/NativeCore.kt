@@ -26,6 +26,15 @@ object NativeCore {
     fun onRigData(data: ByteArray) {
         rigWriteHandler?.invoke(data)
     }
+
+    @Volatile
+    var restartHandler: (() -> Unit)? = null
+
+    @JvmStatic
+    fun onRestartRequested() {
+        restartHandler?.invoke()
+    }
+
     external fun buildInfo(): String
     external fun loopbackSelfTest(): String
     external fun engineStart(configJson: String, homeDir: String): Boolean
@@ -38,6 +47,7 @@ object NativeCore {
     external fun setConfigJson(json: String): String
     external fun queueData(data: ByteArray, operMode: Int)
     external fun sendChat(text: String)
+    external fun sendProbe(): Boolean
     external fun rigctlCommand(cmd: String): String
     external fun setRigPoll(on: Boolean)
     external fun rigRefresh()

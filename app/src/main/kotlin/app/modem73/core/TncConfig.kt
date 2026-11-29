@@ -12,6 +12,9 @@ data class TncConfig(
     val modulation: String = "QPSK",
     val codeRate: String = "1/2",
     val frameSize: Int = 1,
+    val frameSizeAuto: Boolean = false,
+    val autoLong: Boolean = false,
+    val probeReply: Boolean = false,
     val postamble: Boolean = false,
     val csmaEnabled: Boolean = true,
     val csmaSyncOnly: Boolean = false,
@@ -69,6 +72,9 @@ data class TncConfig(
         j.put("modulation", modulation)
         j.put("code_rate", codeRate)
         j.put("frame_size", frameSize)
+        j.put("frame_size_auto", frameSizeAuto)
+        j.put("auto_long", autoLong)
+        j.put("probe_reply", probeReply)
         j.put("postamble", postamble)
         j.put("csma_enabled", csmaEnabled)
         j.put("csma_sync_only", csmaSyncOnly)
@@ -117,6 +123,41 @@ data class TncConfig(
         return j
     }
 
+    fun mergeLive(j: JSONObject): TncConfig = copy(
+        callsign = j.optString("callsign", callsign),
+        modemType = j.optInt("modem_type", modemType),
+        mfskMode = j.optInt("mfsk_mode", mfskMode),
+        robustMode = j.optInt("robust_mode", robustMode),
+        modulation = j.optString("modulation", modulation),
+        codeRate = j.optString("code_rate", codeRate),
+        frameSize = j.optInt("frame_size", frameSize),
+        frameSizeAuto = j.optBoolean("frame_size_auto", frameSizeAuto),
+        autoLong = j.optBoolean("auto_long", autoLong),
+        probeReply = j.optBoolean("probe_reply", probeReply),
+        postamble = j.optBoolean("postamble", postamble),
+        csmaEnabled = j.optBoolean("csma_enabled", csmaEnabled),
+        csmaSyncOnly = j.optBoolean("csma_sync_only", csmaSyncOnly),
+        csmaFastFloor = j.optBoolean("csma_fast_floor", csmaFastFloor),
+        csmaRanked = j.optBoolean("csma_ranked", csmaRanked),
+        beaconIntervalS = j.optInt("beacon_interval_s", beaconIntervalS),
+        csmaBand = j.optInt("csma_band", csmaBand),
+        carrierThresholdDb = j.optDouble("carrier_threshold_db", carrierThresholdDb.toDouble()).toFloat(),
+        pPersistence = j.optInt("p_persistence", pPersistence),
+        slotTimeMs = j.optInt("slot_time_ms", slotTimeMs),
+        csmaQuietMs = j.optInt("csma_quiet_ms", csmaQuietMs),
+        csmaCw = j.optInt("csma_cw", csmaCw),
+        csmaResponderDither = j.optInt("csma_responder_dither", csmaResponderDither),
+        csmaBurst = j.optInt("csma_burst", csmaBurst),
+        txLeadTone = j.optBoolean("tx_lead_tone", txLeadTone),
+        txDrive = j.optDouble("tx_drive", txDrive.toDouble()).toFloat(),
+        txBlankingEnabled = if (j.optBoolean("csma_enabled", csmaEnabled)) txBlankingEnabled else j.optBoolean("tx_blanking_enabled", txBlankingEnabled),
+        fragmentationEnabled = j.optBoolean("fragmentation_enabled", fragmentationEnabled),
+        mfskRxEnabled = j.optBoolean("mfsk_rx_enabled", mfskRxEnabled),
+        ofdmRxEnabled = j.optBoolean("ofdm_rx_enabled", ofdmRxEnabled),
+        robustRxEnabled = j.optBoolean("robust_rx_enabled", robustRxEnabled),
+        txDelayMs = j.optInt("tx_delay_ms", txDelayMs)
+    )
+
     companion object {
         fun fromJson(j: JSONObject): TncConfig {
             val d = TncConfig()
@@ -128,6 +169,9 @@ data class TncConfig(
                 modulation = j.optString("modulation", d.modulation),
                 codeRate = j.optString("code_rate", d.codeRate),
                 frameSize = j.optInt("frame_size", d.frameSize),
+                frameSizeAuto = j.optBoolean("frame_size_auto", d.frameSizeAuto),
+                autoLong = j.optBoolean("auto_long", d.autoLong),
+                probeReply = j.optBoolean("probe_reply", d.probeReply),
                 postamble = j.optBoolean("postamble", d.postamble),
                 csmaEnabled = j.optBoolean("csma_enabled", d.csmaEnabled),
                 csmaSyncOnly = j.optBoolean("csma_sync_only", d.csmaSyncOnly),

@@ -38,3 +38,5 @@ keystore.properties
 # machine-local pointer to the modem73 core checkout (see local.properties.example)
 /third_party/modem73
 __pycache__/
+*.idsig
+*.sha256
