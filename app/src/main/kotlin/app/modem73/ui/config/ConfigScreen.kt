@@ -40,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.modem73.service.ModemService
 import app.modem73.core.CsmaPresets
 import app.modem73.core.TncConfig
@@ -89,7 +90,7 @@ private fun deviceIp(): String? = runCatching {
 }.getOrNull()
 
 @Composable
-private fun AppControlRow() {
+private fun AppControlRow(restartPending: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf<String?>(null) }
@@ -100,7 +101,7 @@ private fun AppControlRow() {
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         ActionButton("Quit", Icons.Default.Close, Modem73Colors.tx, Modifier.weight(1f)) { confirm = "quit" }
-        ActionButton("Restart", Icons.Default.Refresh, Modem73Colors.info, Modifier.weight(1f)) { confirm = "restart" }
+        ActionButton(if (restartPending) "Restart needed" else "Restart", Icons.Default.Refresh, if (restartPending) Modem73Colors.warn else Modem73Colors.info, Modifier.weight(1f)) { confirm = "restart" }
     }
     confirm?.let { which ->
         AlertDialog(
@@ -156,7 +157,7 @@ private fun ActionButton(label: String, icon: ImageVector, color: Color, modifie
 @Composable
 fun ConfigScreen(state: ConfigUiState, vm: ModemViewModel, modifier: Modifier = Modifier, onGuide: () -> Unit = {}) {
     var dialog by remember { mutableStateOf<Dialog>(Dialog.None) }
-    val cfg = vm.config.value
+    val cfg by vm.config.collectAsStateWithLifecycle()
 
     Column(
         modifier = modifier
@@ -183,6 +184,10 @@ fun ConfigScreen(state: ConfigUiState, vm: ModemViewModel, modifier: Modifier = 
         Panel {
             ToggleRow("Enabled", state.fragmentation) { v -> vm.update { it.copy(fragmentationEnabled = v) } }
         }
+        SectionTitle("PROBE")
+        Panel {
+            ToggleRow("Probe Reply", state.probeReply) { v -> vm.update { it.copy(probeReply = v) } }
+        }
         if (!state.csmaEnabled) {
             SectionTitle("TX BLANKING")
             Panel {
@@ -200,13 +205,13 @@ fun ConfigScreen(state: ConfigUiState, vm: ModemViewModel, modifier: Modifier = 
         Panel {
             SelectorRow("KISS Port", "${state.kissPort}") { dialog = Dialog.KissPort }
             SelectorRow("Control Port", "${state.controlPort}") { dialog = Dialog.ControlPort }
-            ToggleRow("LAN access", vm.config.value.lanMode) { v -> vm.update { it.copy(lanMode = v) } }
-            if (vm.config.value.lanMode) {
-                val ip = remember(vm.config.value.lanMode) { deviceIp() }
+            ToggleRow("LAN access", state.lanMode) { v -> vm.update { it.copy(lanMode = v) } }
+            if (state.lanMode) {
+                val ip = remember(state.lanMode) { deviceIp() }
                 KeyValueRow("Device IP", ip ?: "no network", valueColor = Modem73Colors.info)
             }
         }
-        AppControlRow()
+        AppControlRow(state.restartPending)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -227,9 +232,10 @@ fun ConfigScreen(state: ConfigUiState, vm: ModemViewModel, modifier: Modifier = 
         }, onDismiss = { dialog = Dialog.None })
         Dialog.FrameSize -> {
             val micro = cfg.modulation == "QPSK" && cfg.codeRate == "1/2"
-            val opts = if (micro) ConfigOptions.frameSizes else ConfigOptions.frameSizes.take(3)
-            PickerDialog("Frame Size", opts, cfg.frameSize.coerceIn(0, opts.size - 1), onPick = { i ->
-                vm.update { it.copy(frameSize = i) }
+            val sizes = if (micro) ConfigOptions.frameSizes else ConfigOptions.frameSizes.take(3)
+            val opts = sizes + ConfigOptions.frameAuto
+            PickerDialog("Frame Size", opts, if (cfg.frameSizeAuto) sizes.size else cfg.frameSize.coerceIn(0, sizes.size - 1), onPick = { i ->
+                vm.update { if (i == sizes.size) it.copy(frameSizeAuto = true, frameSize = 1) else it.copy(frameSizeAuto = false, frameSize = i) }
                 dialog = Dialog.None
             }, onDismiss = { dialog = Dialog.None })
         }
@@ -241,8 +247,8 @@ fun ConfigScreen(state: ConfigUiState, vm: ModemViewModel, modifier: Modifier = 
             vm.update { it.copy(robustMode = ModemViewModel.robustModeOf(i, ModemViewModel.robustMtuIndex(it.robustMode) == 1)) }
             dialog = Dialog.None
         }, onDismiss = { dialog = Dialog.None })
-        Dialog.RobustFrame -> PickerDialog("Frame", ConfigOptions.robustFrames.take(2), ModemViewModel.robustMtuIndex(cfg.robustMode).coerceAtMost(1), onPick = { i ->
-            vm.update { it.copy(robustMode = ModemViewModel.robustModeOf(ModemViewModel.robustBaseIndex(it.robustMode), i == 1)) }
+        Dialog.RobustFrame -> PickerDialog("Frame", ConfigOptions.robustFrames.take(2) + ConfigOptions.frameAuto, if (cfg.frameSizeAuto) 2 else ModemViewModel.robustMtuIndex(cfg.robustMode).coerceAtMost(1), onPick = { i ->
+            vm.update { it.copy(frameSizeAuto = i == 2, robustMode = ModemViewModel.robustModeOf(ModemViewModel.robustBaseIndex(it.robustMode), i == 1)) }
             dialog = Dialog.None
         }, onDismiss = { dialog = Dialog.None })
         Dialog.Band -> PickerDialog("Band", ConfigOptions.bands, cfg.csmaBand, onPick = { i ->
@@ -329,6 +335,9 @@ private fun ModemSection(state: ConfigUiState, vm: ModemViewModel, open: (Dialog
                 SelectorRow("Modulation", state.modulation) { open(Dialog.Modulation) }
                 SelectorRow("Code Rate", state.codeRate) { open(Dialog.CodeRate) }
                 SelectorRow("Frame Size", state.frameSize) { open(Dialog.FrameSize) }
+                if (state.frameAuto) {
+                    ToggleRow("Allow LONG", state.autoLong) { v -> vm.update { it.copy(autoLong = v) } }
+                }
                 ToggleRow("Postamble", state.postamble) { v -> vm.update { it.copy(postamble = v) } }
             }
             ModemType.MFSK -> SelectorRow("MFSK Mode", state.mfskMode) { open(Dialog.MfskMode) }
@@ -433,7 +442,7 @@ private fun AudioPttSection(state: ConfigUiState, vm: ModemViewModel, open: (Dia
             StepperRow("TX Level", "${state.txLevelPct}%") { d -> vm.update { it.copy(txDrive = ((it.txDrive * 100f + 0.5f).toInt() + 5 * d).coerceIn(5, 100) / 100f) } }
         }
     }
-    SectionTitle("PTT", color = if (state.pttFail) Modem73Colors.tx else null)
+    SectionTitle("PTT", trailing = "(restart)", color = if (state.pttFail) Modem73Colors.tx else null)
     if (state.pttFail) {
         Text(
             text = "Key failed: radio is not transmitting",
@@ -472,7 +481,7 @@ private fun AudioPttSection(state: ConfigUiState, vm: ModemViewModel, open: (Dia
                 FieldLabel("Baud")
                 ChoiceChips(ConfigOptions.hamlibBauds.map { it.toString() }, ConfigOptions.hamlibBauds.indexOf(state.hamlibBaud)) { i -> vm.update { it.copy(hamlibBaud = ConfigOptions.hamlibBauds[i]) } }
                 FieldLabel("Serial port on device")
-                ChoiceChips(listOf("PORT 1", "PORT 2"), vm.config.value.hamlibPort.coerceIn(0, 1)) { i -> vm.update { it.copy(hamlibPort = i) } }
+                ChoiceChips(listOf("PORT 1", "PORT 2"), state.hamlibPort.coerceIn(0, 1)) { i -> vm.update { it.copy(hamlibPort = i) } }
             }
             PttType.SERIAL -> {
                 SelectorRow("Device", state.serialDevice) { vm.refreshSerialDevices(); open(Dialog.SerialDevice) }

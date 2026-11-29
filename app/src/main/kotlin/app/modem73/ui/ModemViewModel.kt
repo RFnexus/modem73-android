@@ -63,9 +63,9 @@ class ModemViewModel : ViewModel() {
         mapStatus(st, sn, occ, cfg, run)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), mapStatus(EngineStatus(), EngineSnapshot(), emptyList(), c.config.value, false))
 
-    val configUi: StateFlow<ConfigUiState> = combine(c.config, c.status, c.serialDevices, advancedOpen) { cfg, st, devs, adv ->
-        mapConfig(cfg, st, devs.firstOrNull { it.key == cfg.comPort }?.label ?: cfg.comPort.ifEmpty { if (devs.isEmpty()) "(no USB serial device)" else devs.first().label }, adv)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), mapConfig(c.config.value, EngineStatus(), "", false))
+    val configUi: StateFlow<ConfigUiState> = combine(c.config, c.status, c.serialDevices, advancedOpen, c.restartPending) { cfg, st, devs, adv, pending ->
+        mapConfig(cfg, st, devs.firstOrNull { it.key == cfg.comPort }?.label ?: cfg.comPort.ifEmpty { if (devs.isEmpty()) "(no USB serial device)" else devs.first().label }, adv, pending)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), mapConfig(c.config.value, EngineStatus(), "", false, false))
 
 
     val utilsUi: StateFlow<UtilsUiState> = combine(c.snapshot, chatDraft, randomSize, c.status) { sn, draft, size, st ->
@@ -80,7 +80,8 @@ class ModemViewModel : ViewModel() {
             randomSizes = sizes,
             selectedRandomSize = sel,
             maxPayloadBytes = mtu,
-            logLines = sn.log.takeLast(40)
+            logLines = sn.log.takeLast(40),
+            lastProbe = st.lastProbe
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UtilsUiState(emptyList(), "", listOf(32, 128, 256, 512), 512, 512, emptyList()))
 
@@ -100,6 +101,7 @@ class ModemViewModel : ViewModel() {
     fun sendRandom() = c.sendRandom(utilsUi.value.selectedRandomSize)
     fun sendTestPattern() = c.sendTestPattern(utilsUi.value.selectedRandomSize)
     fun sendPing() = c.sendPing()
+    fun sendProbe() = c.sendProbe()
     fun resetStats() = c.resetStats()
     fun refreshSerialDevices() = c.refreshSerialDevices()
     fun serialDevices() = c.serialDevices.value
@@ -232,8 +234,13 @@ class ModemViewModel : ViewModel() {
         }
         val modeSummary = when (cfg.modemType) {
             1 -> "MFSK " + ConfigOptions.mfskModes.getOrElse(cfg.mfskMode) { "" }
-            2 -> "ROBUST " + ConfigOptions.robustModes.getOrElse(cfg.robustMode) { "" }
-            else -> "OFDM ${cfg.modulation} ${cfg.codeRate} ${ConfigOptions.frameSizes.getOrElse(cfg.frameSize) { "" }}"
+            2 -> "ROBUST " + ConfigOptions.robustModes.getOrElse(robustBaseIndex(cfg.robustMode)) { "" } + when {
+                cfg.robustMode == 12 -> ""
+                cfg.frameSizeAuto -> " " + ConfigOptions.frameAuto
+                robustMtuIndex(cfg.robustMode) == 1 -> " SHORT"
+                else -> ""
+            }
+            else -> "OFDM ${cfg.modulation} ${cfg.codeRate} ${if (cfg.frameSizeAuto) ConfigOptions.frameAuto else ConfigOptions.frameSizes.getOrElse(cfg.frameSize) { "" }}"
         }
         return StatusUiState(
             callsign = cfg.callsign,
@@ -283,7 +290,7 @@ class ModemViewModel : ViewModel() {
         else -> "${s / 3600}h"
     }
 
-    private fun mapConfig(cfg: TncConfig, st: EngineStatus, serialLabel: String, adv: Boolean): ConfigUiState {
+    private fun mapConfig(cfg: TncConfig, st: EngineStatus, serialLabel: String, adv: Boolean, restartPending: Boolean): ConfigUiState {
         val modemType = ModemType.entries.getOrElse(cfg.modemType) { ModemType.OFDM }
         val info = ModemInfo(
             payloadBytes = if (st.payloadBytes > 0) st.payloadBytes else st.mtuBytes,
@@ -306,11 +313,11 @@ class ModemViewModel : ViewModel() {
             modemType = modemType,
             modulation = cfg.modulation,
             codeRate = cfg.codeRate,
-            frameSize = ConfigOptions.frameSizes.getOrElse(cfg.frameSize) { "NORMAL" },
+            frameSize = if (cfg.frameSizeAuto) ConfigOptions.frameAuto else ConfigOptions.frameSizes.getOrElse(cfg.frameSize) { "NORMAL" },
             postamble = cfg.postamble,
             mfskMode = ConfigOptions.mfskModes.getOrElse(cfg.mfskMode) { "MFSK-16" },
             robustMode = ConfigOptions.robustModes.getOrElse(robustBaseIndex(cfg.robustMode)) { "RDM-1200" },
-            robustFrame = ConfigOptions.robustFrames.getOrElse(robustMtuIndex(cfg.robustMode)) { "510 B" },
+            robustFrame = if (cfg.frameSizeAuto && cfg.robustMode != 12) ConfigOptions.frameAuto else ConfigOptions.robustFrames.getOrElse(robustMtuIndex(cfg.robustMode)) { "510 B" },
             modemInfo = info,
             csmaEnabled = cfg.csmaEnabled,
             csmaMode = CsmaMode.entries.getOrElse(cfg.csmaMode) { CsmaMode.THRESHOLD },
@@ -358,7 +365,13 @@ class ModemViewModel : ViewModel() {
             txDelayMs = cfg.txDelayMs,
             kissPort = cfg.port,
             controlPort = cfg.controlPort,
-            presetName = null
+            presetName = null,
+            restartPending = restartPending,
+            frameAuto = cfg.frameSizeAuto,
+            autoLong = cfg.autoLong,
+            probeReply = cfg.probeReply,
+            lanMode = cfg.lanMode,
+            hamlibPort = cfg.hamlibPort
         )
     }
 

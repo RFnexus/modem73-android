@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,7 @@ fun Modem73App(onStartStop: () -> Unit, darkTheme: Boolean? = null) {
         val vm: ModemViewModel = viewModel()
         var page by rememberSaveable { mutableIntStateOf(Page.STATUS.ordinal) }
         var guide by rememberSaveable { mutableStateOf(false) }
+        val pageState = rememberSaveableStateHolder()
         val version = remember { runCatching { "v" + NativeCore.version() }.getOrDefault("v dev") }
         val statusUi by vm.statusUi.collectAsStateWithLifecycle()
         val configUi by vm.configUi.collectAsStateWithLifecycle()
@@ -61,24 +63,27 @@ fun Modem73App(onStartStop: () -> Unit, darkTheme: Boolean? = null) {
         ) {
             Modem73Header(version = version, transmitting = statusUi.transmitting, guideOpen = guide, onGuide = { guide = !guide })
             if (guide) {
-                GuideScreen(onClose = { guide = false })
+                pageState.SaveableStateProvider("guide") { GuideScreen(onClose = { guide = false }) }
                 return@Column
             }
             PillTabs(tabs = pages.map { it.label }, selected = page, onSelect = { page = it })
             Spacer(Modifier.height(4.dp))
             Box(Modifier.weight(1f)) {
-                when (current) {
-                    Page.STATUS -> StatusScreen(statusUi, waterfall, running, error, micDenied, onStartStop)
-                    Page.CONFIG -> ConfigScreen(configUi, vm, onGuide = { guide = true })
-                    Page.UTILS -> UtilsScreen(
-                        state = utilsUi,
-                        enabled = running,
-                        onDraftChange = vm::setChatDraft,
-                        onSend = vm::sendChat,
-                        onSelectSize = vm::setRandomSize,
-                        onSendRandom = vm::sendRandom
-                    )
-                    Page.RIG -> RigScreen(rigUi, running, vm)
+                pageState.SaveableStateProvider(current.name) {
+                    when (current) {
+                        Page.STATUS -> StatusScreen(statusUi, waterfall, running, error, micDenied, onStartStop)
+                        Page.CONFIG -> ConfigScreen(configUi, vm, onGuide = { guide = true })
+                        Page.UTILS -> UtilsScreen(
+                            state = utilsUi,
+                            enabled = running,
+                            onDraftChange = vm::setChatDraft,
+                            onSend = vm::sendChat,
+                            onSelectSize = vm::setRandomSize,
+                            onSendRandom = vm::sendRandom,
+                            onSendProbe = vm::sendProbe
+                        )
+                        Page.RIG -> RigScreen(rigUi, running, vm)
+                    }
                 }
             }
         }

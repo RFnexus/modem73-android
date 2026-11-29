@@ -18,6 +18,7 @@ class SerialPtt(private val context: Context) {
 
     private val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
     private var port: UsbSerialPort? = null
+    private var openDeviceName: String? = null
     private var pendingKey: String? = null
     private var line = 1
     private var invertDtr = false
@@ -28,13 +29,24 @@ class SerialPtt(private val context: Context) {
     var lastError: String = ""
 
     var onAttached: (() -> Unit)? = null
-    var onDetached: (() -> Unit)? = null
+    var onDetached: ((Boolean) -> Unit)? = null
     var onPermission: ((String, Boolean) -> Unit)? = null
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
-                UsbManager.ACTION_USB_DEVICE_DETACHED -> { close(); onDetached?.invoke(); return }
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    val gone = if (Build.VERSION.SDK_INT >= 33) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    }
+                    val ours = gone == null || gone.deviceName == openDeviceName
+                    if (ours) close()
+                    onDetached?.invoke(ours)
+                    return
+                }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> { onAttached?.invoke(); return }
             }
             if (intent.action != ACTION_PERMISSION) return
@@ -115,6 +127,7 @@ class SerialPtt(private val context: Context) {
             p.open(conn)
             p.setParameters(9600, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
             port = p
+            openDeviceName = drv.device.deviceName
             applyLines(false)
             lastError = ""
             Log.i(TAG, "serial PTT open on ${drv.device.deviceName}")
@@ -151,6 +164,7 @@ class SerialPtt(private val context: Context) {
             p.setParameters(if (baud > 0) baud else 9600, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
             runCatching { p.dtr = true; p.rts = true }
             port = p
+            openDeviceName = drv.device.deviceName
             var logged = 0
             val t = Thread {
                 val buf = ByteArray(1024)
@@ -217,6 +231,7 @@ class SerialPtt(private val context: Context) {
         } catch (_: Exception) {
         }
         port = null
+        openDeviceName = null
     }
 
     val isOpen: Boolean get() = port != null

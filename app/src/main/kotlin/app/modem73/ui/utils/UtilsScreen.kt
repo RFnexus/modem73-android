@@ -44,6 +44,7 @@ fun UtilsScreen(
     onSend: () -> Unit,
     onSelectSize: (Int) -> Unit,
     onSendRandom: () -> Unit,
+    onSendProbe: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -74,7 +75,36 @@ fun UtilsScreen(
             onSend = onSendRandom,
             modifier = Modifier.padding(horizontal = 16.dp)
         )
+        Spacer(Modifier.height(8.dp))
+        ProbePanel(lastProbe = state.lastProbe, enabled = enabled, onSend = onSendProbe, modifier = Modifier.padding(horizontal = 16.dp))
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun ProbePanel(lastProbe: String, enabled: Boolean, onSend: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Button(
+            onClick = onSend,
+            enabled = enabled,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            shape = RectangleShape,
+            elevation = null,
+            colors = ButtonDefaults.buttonColors(containerColor = Modem73Colors.info, contentColor = Modem73Colors.onAccent)
+        ) {
+            Text("SEND PROBE", fontWeight = FontWeight.Bold)
+        }
+        if (lastProbe.isNotEmpty()) {
+            Text(
+                text = "last: $lastProbe",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
     }
 }
 

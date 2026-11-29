@@ -10,6 +10,8 @@
 #include <thread>
 #include <atomic>
 #include <unistd.h>
+#include <fcntl.h>
+#include <mutex>
 #include "engine.hh"
 #ifdef WITH_HAMLIB
 #include <hamlib/rig.h>
@@ -28,6 +30,7 @@ namespace {
 JavaVM* g_vm = nullptr;
 jclass g_native_core_class = nullptr;
 jmethodID g_on_ptt = nullptr;
+jmethodID g_on_restart = nullptr;
 
 std::string to_std(JNIEnv* env, jstring s) {
     if (!s) return "";
@@ -61,6 +64,22 @@ bool call_ptt(bool on) {
     return ok == JNI_TRUE;
 }
 
+void call_restart() {
+    if (!g_vm || !g_native_core_class || !g_on_restart) return;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    int rc = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        attached = true;
+    } else if (rc != JNI_OK) {
+        return;
+    }
+    env->CallStaticVoidMethod(g_native_core_class, g_on_restart);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) g_vm->DetachCurrentThread();
+}
+
 }  // namespace
 
 static int g_pty_master = -1;
@@ -68,6 +87,7 @@ static int g_pty_slave = -1;
 static std::atomic<bool> g_pty_run{false};
 static std::thread g_pty_thread;
 static jmethodID g_on_rig_data = nullptr;
+static std::mutex g_pty_mutex;
 
 static void pty_close() {
     g_pty_run = false;
@@ -89,10 +109,14 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
     if (local) {
         g_native_core_class = reinterpret_cast<jclass>(env->NewGlobalRef(local));
         g_on_ptt = env->GetStaticMethodID(g_native_core_class, "onExternalPtt", "(Z)Z");
+        if (env->ExceptionCheck()) env->ExceptionClear();
         g_on_rig_data = env->GetStaticMethodID(g_native_core_class, "onRigData", "([B)V");
-        if (!g_on_ptt) env->ExceptionClear();
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        g_on_restart = env->GetStaticMethodID(g_native_core_class, "onRestartRequested", "()V");
+        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     Modem73Engine::instance().ptt_hook = [](bool on) { return call_ptt(on); };
+    Modem73Engine::instance().restart_hook = []() { call_restart(); };
     return JNI_VERSION_1_6;
 
 }
@@ -100,6 +124,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
 JNIEXPORT jstring JNICALL
 Java_app_modem73_NativeCore_ptyCreate(JNIEnv* env, jobject) {
 
+    std::lock_guard<std::mutex> lock(g_pty_mutex);
     pty_close();
     int master = -1, slave = -1;
     char name[128];
@@ -109,7 +134,8 @@ Java_app_modem73_NativeCore_ptyCreate(JNIEnv* env, jobject) {
         cfmakeraw(&t);
         tcsetattr(slave, TCSANOW, &t);
     }
-    
+    fcntl(master, F_SETFL, fcntl(master, F_GETFL, 0) | O_NONBLOCK);
+
     g_pty_master = master;
     g_pty_slave = slave;
     g_pty_run = true;
@@ -121,6 +147,7 @@ Java_app_modem73_NativeCore_ptyCreate(JNIEnv* env, jobject) {
             if (pr <= 0) continue;
             ssize_t n = read(g_pty_master, buf.data(), buf.size());
             if (n <= 0) continue;
+            if (!g_on_rig_data) continue;
             JNIEnv* e = nullptr;
             bool attached = false;
             int rc = g_vm->GetEnv(reinterpret_cast<void**>(&e), JNI_VERSION_1_6);
@@ -143,10 +170,11 @@ Java_app_modem73_NativeCore_ptyCreate(JNIEnv* env, jobject) {
 
 JNIEXPORT void JNICALL
 Java_app_modem73_NativeCore_ptyPush(JNIEnv* env, jobject, jbyteArray data) {
-    if (g_pty_master < 0) return;
     jsize n = env->GetArrayLength(data);
     std::vector<uint8_t> buf(n);
     env->GetByteArrayRegion(data, 0, n, reinterpret_cast<jbyte*>(buf.data()));
+    std::lock_guard<std::mutex> lock(g_pty_mutex);
+    if (g_pty_master < 0) return;
     size_t off = 0;
     while (off < buf.size()) {
         ssize_t w = write(g_pty_master, buf.data() + off, buf.size() - off);
@@ -157,6 +185,7 @@ Java_app_modem73_NativeCore_ptyPush(JNIEnv* env, jobject, jbyteArray data) {
 
 JNIEXPORT void JNICALL
 Java_app_modem73_NativeCore_ptyClose(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(g_pty_mutex);
     pty_close();
 }
 
@@ -251,6 +280,11 @@ Java_app_modem73_NativeCore_queueData(JNIEnv* env, jobject, jbyteArray data, jin
 JNIEXPORT void JNICALL
 Java_app_modem73_NativeCore_sendChat(JNIEnv* env, jobject, jstring text) {
     Modem73Engine::instance().send_chat(to_std(env, text));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_modem73_NativeCore_sendProbe(JNIEnv*, jobject) {
+    return Modem73Engine::instance().send_probe() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL
