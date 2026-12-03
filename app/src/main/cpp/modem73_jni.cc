@@ -33,8 +33,24 @@ jclass g_native_core_class = nullptr;
 jmethodID g_on_ptt = nullptr;
 jmethodID g_on_restart = nullptr;
 
+jclass g_string_class = nullptr;
+jmethodID g_string_from_bytes = nullptr;
+jmethodID g_string_get_bytes = nullptr;
+jstring g_utf8 = nullptr;
+
 std::string to_std(JNIEnv* env, jstring s) {
     if (!s) return "";
+    if (g_string_get_bytes && g_utf8) {
+        jbyteArray arr = static_cast<jbyteArray>(env->CallObjectMethod(s, g_string_get_bytes, g_utf8));
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (arr) {
+            jsize n = env->GetArrayLength(arr);
+            std::string out(static_cast<size_t>(n), '\0');
+            if (n > 0) env->GetByteArrayRegion(arr, 0, n, reinterpret_cast<jbyte*>(&out[0]));
+            env->DeleteLocalRef(arr);
+            return out;
+        }
+    }
     const char* c = env->GetStringUTFChars(s, nullptr);
     std::string out = c ? c : "";
     if (c) env->ReleaseStringUTFChars(s, c);
@@ -42,7 +58,27 @@ std::string to_std(JNIEnv* env, jstring s) {
 }
 
 jstring to_java(JNIEnv* env, const std::string& s) {
-    return env->NewStringUTF(s.c_str());
+    bool plain = true;
+    for (unsigned char c : s) {
+        if (c >= 0x80 || c == 0) {
+            plain = false;
+            break;
+        }
+    }
+    if (plain) return env->NewStringUTF(s.c_str());
+    if (!g_string_class || !g_string_from_bytes || !g_utf8) {
+        std::string safe = s;
+        for (auto& c : safe) {
+            if (static_cast<unsigned char>(c) >= 0x80) c = '?';
+        }
+        return env->NewStringUTF(safe.c_str());
+    }
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(s.size()));
+    if (!arr) return nullptr;
+    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(s.size()), reinterpret_cast<const jbyte*>(s.data()));
+    jstring out = static_cast<jstring>(env->NewObject(g_string_class, g_string_from_bytes, arr, g_utf8));
+    env->DeleteLocalRef(arr);
+    return out;
 }
 
 bool call_ptt(bool on) {
@@ -115,6 +151,17 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         if (env->ExceptionCheck()) env->ExceptionClear();
         g_on_restart = env->GetStaticMethodID(g_native_core_class, "onRestartRequested", "()V");
         if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    jclass str_local = env->FindClass("java/lang/String");
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (str_local) {
+        g_string_class = reinterpret_cast<jclass>(env->NewGlobalRef(str_local));
+        g_string_from_bytes = env->GetMethodID(g_string_class, "<init>", "([BLjava/lang/String;)V");
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        g_string_get_bytes = env->GetMethodID(g_string_class, "getBytes", "(Ljava/lang/String;)[B");
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        jstring name = env->NewStringUTF("UTF-8");
+        if (name) g_utf8 = reinterpret_cast<jstring>(env->NewGlobalRef(name));
     }
     Modem73Engine::instance().ptt_hook = [](bool on) { return call_ptt(on); };
     Modem73Engine::instance().restart_hook = []() { call_restart(); };
@@ -201,7 +248,7 @@ Java_app_modem73_NativeCore_hamlibRigList(JNIEnv* env, jobject) {
               (caps->model_name ? caps->model_name : "") + "|" + (caps->version ? caps->version : "") + "\n";
         return 1;
     }, &out);
-    return env->NewStringUTF(out.c_str());
+    return to_java(env, out);
 #else
     return env->NewStringUTF("");
 #endif

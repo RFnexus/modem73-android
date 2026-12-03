@@ -65,7 +65,8 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             ModemController.onUsbAttached()
         }
-        if (intent?.action == "app.modem73.DEBUG_RECORD" && ModemController.running.value) {
+        val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (debuggable && intent?.action == "app.modem73.DEBUG_RECORD" && ModemController.running.value) {
             val secs = intent.getIntExtra("seconds", 10)
             android.util.Log.i("modem73", "debug record -> " + NativeCore.debugRecord(secs))
         }
