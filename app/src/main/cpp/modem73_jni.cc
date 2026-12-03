@@ -15,6 +15,7 @@
 #include "engine.hh"
 #ifdef WITH_HAMLIB
 #include <hamlib/rig.h>
+#include "hamlib_ptt.hh"
 #endif
 
 #ifndef MODEM73_VERSION
@@ -193,7 +194,7 @@ JNIEXPORT jstring JNICALL
 Java_app_modem73_NativeCore_hamlibRigList(JNIEnv* env, jobject) {
 #ifdef WITH_HAMLIB
     std::string out;
-    rig_load_all_backends();
+    hamlib_load_backends();
     rig_list_foreach([](const struct rig_caps* caps, void* data) -> int {
         auto* s = static_cast<std::string*>(data);
         *s += std::to_string(caps->rig_model) + "|" + (caps->mfg_name ? caps->mfg_name : "") + "|" +
