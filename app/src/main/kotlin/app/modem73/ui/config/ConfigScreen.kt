@@ -454,7 +454,7 @@ private fun AudioPttSection(state: ConfigUiState, vm: ModemViewModel, open: (Dia
     }
     Panel {
         Column(modifier = Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            PttType.entries.forEach { type ->
+            PttType.entries.filter { it.available }.forEach { type ->
                 PttOption(type, selected = type == state.pttType) {
                     val idx = when (type) {
                         PttType.NONE -> 0
@@ -500,16 +500,12 @@ private fun AudioPttSection(state: ConfigUiState, vm: ModemViewModel, open: (Dia
 
 @Composable
 private fun PttOption(type: PttType, selected: Boolean, onClick: () -> Unit) {
-    val fg = when {
-        selected -> MaterialTheme.colorScheme.onPrimary
-        type.available -> MaterialTheme.colorScheme.onSurface
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-    }
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background)
-            .clickable(enabled = type.available) { onClick() }
+            .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -522,12 +518,9 @@ private fun PttOption(type: PttType, selected: Boolean, onClick: () -> Unit) {
         )
         Text(
             type.description,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else fg,
+            color = fg,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f)
         )
-        if (!type.available) {
-            Text("LATER", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-        }
     }
 }

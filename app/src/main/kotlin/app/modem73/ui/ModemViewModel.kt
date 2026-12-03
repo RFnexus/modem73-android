@@ -70,7 +70,7 @@ class ModemViewModel : ViewModel() {
 
     val utilsUi: StateFlow<UtilsUiState> = combine(c.snapshot, chatDraft, randomSize, c.status) { sn, draft, size, st ->
         val mtu = if (st.mtuBytes > 0) st.mtuBytes else 512
-        val sizes = listOf(32, 128, 256, 512, 1024).filter { it <= maxOf(mtu, 32) }.ifEmpty { listOf(32) }
+        val sizes = listOf(32, 128, 256, 512, 1024).filter { it <= mtu }.ifEmpty { listOf(mtu) }
         val sel = if (size in sizes) size else sizes.last()
         UtilsUiState(
             chatLines = sn.messages.map { m ->
