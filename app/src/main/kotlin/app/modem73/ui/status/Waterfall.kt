@@ -1,5 +1,6 @@
 package app.modem73.ui.status
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,11 +10,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
@@ -24,6 +30,21 @@ data class WaterfallSpec(
     val bandwidthHz: Int = 2400
 )
 
+private fun waterfallImage(rows: List<FloatArray>, palette: List<Color>): ImageBitmap? {
+    if (rows.isEmpty() || palette.isEmpty()) return null
+    val bins = rows.first().size
+    val argb = IntArray(palette.size) { palette[it].toArgb() }
+    val px = IntArray(bins * rows.size)
+    rows.forEachIndexed { r, row ->
+        val base = r * bins
+        for (b in 0 until minOf(bins, row.size)) {
+            val v = row[b].coerceIn(0f, 0.999f)
+            px[base + b] = argb[(v * argb.size).toInt()]
+        }
+    }
+    return Bitmap.createBitmap(px, bins, rows.size, Bitmap.Config.ARGB_8888).asImageBitmap()
+}
+
 @Composable
 fun Waterfall(
     rows: List<FloatArray>,
@@ -33,28 +54,19 @@ fun Waterfall(
     modifier: Modifier = Modifier,
     height: Dp = 180.dp
 ) {
+    val image = remember(rows, palette) { waterfallImage(rows, palette) }
     Column(modifier = modifier.fillMaxWidth()) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(height)
         ) {
-            if (rows.isEmpty() || palette.isEmpty()) return@Canvas
-            val bins = rows.first().size
-            val cellW = size.width / bins
-            val cellH = size.height / rows.size
-            rows.forEachIndexed { r, row ->
-                val y = r * cellH
-                for (b in 0 until bins) {
-                    val v = row[b].coerceIn(0f, 0.999f)
-                    val idx = (v * palette.size).toInt()
-                    drawRect(
-                        color = palette[idx],
-                        topLeft = Offset(b * cellW, y),
-                        size = Size(cellW + 0.5f, cellH + 0.5f)
-                    )
-                }
-            }
+            val img = image ?: return@Canvas
+            drawImage(
+                image = img,
+                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                filterQuality = FilterQuality.None
+            )
             val span = (spec.maxHz - spec.minHz).toFloat()
             fun xOf(hz: Int) = (hz - spec.minHz) / span * size.width
             val lo = spec.centerHz - spec.bandwidthHz / 2
