@@ -39,9 +39,11 @@ object ModemController {
     val running: StateFlow<Boolean> = _running.asStateFlow()
 
     private val _uiVisible = MutableStateFlow(false)
+    private var uiStarted = 0
 
     fun setUiVisible(visible: Boolean) {
-        _uiVisible.value = visible
+        uiStarted = if (visible) uiStarted + 1 else maxOf(0, uiStarted - 1)
+        _uiVisible.value = uiStarted > 0
     }
 
     private val _micDenied = MutableStateFlow(false)
