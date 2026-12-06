@@ -642,8 +642,15 @@ bool Modem73Engine::send_probe() {
 void Modem73Engine::send_chat(const std::string& text) {
     std::shared_lock<std::shared_mutex> impl_lock(impl_rw_);
     if (!impl_ || !impl_->tnc) return;
-    std::string call = impl_->tnc->get_config().callsign;
+    TNCConfig cfg = impl_->tnc->get_config();
+    std::string call = cfg.callsign;
     std::string payload = "M73:" + call + ":" + text;
+    int mtu = impl_->ui.mtu_bytes;
+    if (!cfg.fragmentation_enabled && static_cast<int>(payload.size()) > mtu) {
+        impl_->ui.add_log("MSG too long for mode (" + std::to_string(payload.size()) +
+                          " > " + std::to_string(mtu) + "B), enable fragmentation");
+        return;
+    }
     std::vector<uint8_t> bytes(payload.begin(), payload.end());
     impl_->tnc->queue_data(bytes);
     impl_->ui.add_message(call, text, true);
@@ -684,7 +691,7 @@ std::string Modem73Engine::debug_record(int seconds) {
     const char* home = getenv("HOME");
     rec_path_ = std::string(home ? home : "/data/local/tmp") + "/rx_capture.wav";
     rec_buf_.clear();
-    rec_target_ = (size_t)std::max(1, seconds) * 48000;
+    rec_target_ = (size_t)std::min(std::max(1, seconds), 120) * 48000;
     rec_buf_.reserve(rec_target_ + 4096);
     rec_active_ = true;
     return rec_path_;

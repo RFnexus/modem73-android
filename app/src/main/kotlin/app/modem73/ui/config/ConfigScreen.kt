@@ -218,8 +218,8 @@ fun ConfigScreen(state: ConfigUiState, vm: ModemViewModel, modifier: Modifier = 
     when (dialog) {
         Dialog.None -> {}
         Dialog.Callsign -> TextInputDialog("Callsign", cfg.callsign, onConfirm = { s ->
-            val v = s.trim().uppercase().filter { it.isLetterOrDigit() || it == '/' }.take(9)
-            if (v.isNotEmpty()) vm.update { it.copy(callsign = v) }
+            val v = s.trim().uppercase().filter { it in 'A'..'Z' || it in '0'..'9' || it == '/' || it == '-' }.take(9)
+            if (TncConfig.validCallsign(v)) vm.update { it.copy(callsign = v) }
             dialog = Dialog.None
         }, onDismiss = { dialog = Dialog.None }, uppercase = true)
         Dialog.Modulation -> PickerDialog("Modulation", ConfigOptions.modulations, ConfigOptions.modulations.indexOf(cfg.modulation), onPick = { i ->
@@ -303,11 +303,11 @@ fun ConfigScreen(state: ConfigUiState, vm: ModemViewModel, modifier: Modifier = 
             }, onDismiss = { dialog = Dialog.None }, subtitles = devs.map { if (it.hasPermission) "permission granted" else "tap to request permission" } + "look for newly attached adapters")
         }
         Dialog.KissPort -> TextInputDialog("KISS Port", "${cfg.port}", onConfirm = { s ->
-            s.toIntOrNull()?.let { p -> if (p in 1024..65535) vm.update { it.copy(port = p) } }
+            s.toIntOrNull()?.let { p -> if (p in 1024..65535 && p != cfg.controlPort) vm.update { it.copy(port = p) } }
             dialog = Dialog.None
         }, onDismiss = { dialog = Dialog.None }, numeric = true)
         Dialog.ControlPort -> TextInputDialog("Control Port", "${cfg.controlPort}", onConfirm = { s ->
-            s.toIntOrNull()?.let { p -> if (p in 1024..65535) vm.update { it.copy(controlPort = p) } }
+            s.toIntOrNull()?.let { p -> if (p in 1024..65535 && p != cfg.port) vm.update { it.copy(controlPort = p) } }
             dialog = Dialog.None
         }, onDismiss = { dialog = Dialog.None }, numeric = true)
     }

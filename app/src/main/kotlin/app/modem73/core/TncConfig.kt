@@ -159,10 +159,15 @@ data class TncConfig(
     )
 
     companion object {
+        fun validCallsign(s: String): Boolean =
+            s.length in 1..9 &&
+                s.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '/' || it == '-' || it == ' ' } &&
+                s.any { it != ' ' && it != '-' }
+
         fun fromJson(j: JSONObject): TncConfig {
             val d = TncConfig()
             return TncConfig(
-                callsign = j.optString("callsign", d.callsign),
+                callsign = j.optString("callsign", d.callsign).takeIf { validCallsign(it) } ?: d.callsign,
                 modemType = j.optInt("modem_type", d.modemType),
                 mfskMode = j.optInt("mfsk_mode", d.mfskMode),
                 robustMode = j.optInt("robust_mode", d.robustMode),
